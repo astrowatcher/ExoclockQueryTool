@@ -1,5 +1,9 @@
 name: Actualizar ExoClock JSON
 
+# Descarga los datos de ExoClock y los publica en gh-pages en el mismo flujo.
+# (Un push hecho con GITHUB_TOKEN no lanza otros flujos, así que el flujo de
+# sincronización separado nunca se ejecutaba tras la actualización automática.)
+
 permissions:
   contents: write
 
@@ -8,28 +12,62 @@ on:
     - cron: "0 */6 * * *" # cada 6 horas (UTC)
   workflow_dispatch:
 
+concurrency:
+  group: actualizar-exoclock-json
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout main
         uses: actions/checkout@v4
+        with:
+          ref: main
+          path: main
+
+      - name: Checkout gh-pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: gh-pages
 
       - name: Descargar JSON de ExoClock actualizado
         run: |
-          curl -s https://www.exoclock.space/database/planets_json \
+          curl -sSf --retry 3 https://www.exoclock.space/database/planets_json \
             -o exoclockData.json
+          # No publicar si la descarga no es un JSON válido con planetas
+          python3 -c "import json; d = json.load(open('exoclockData.json')); assert len(d) > 100, len(d)"
 
-      - name: Commit y push si hay cambios
+      - name: Configurar git
         run: |
+          for repo in main gh-pages; do
+            git -C "$repo" config user.name "github-actions[bot]"
+            git -C "$repo" config user.email "github-actions[bot]@users.noreply.github.com"
+          done
+
+      - name: Commit y push en main si hay cambios
+        run: |
+          cp -f exoclockData.json main/exoclockData.json
+          cd main
           if git diff --quiet -- exoclockData.json; then
-            echo "Sin cambios en exoclockData.json"
+            echo "Sin cambios en main"
             exit 0
           fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
           git add exoclockData.json
           git commit -m "Actualización automática ExoClock"
+          git push
+
+      - name: Publicar en gh-pages si hay cambios
+        run: |
+          cp -f exoclockData.json gh-pages/exoclockData.json
+          # Quitar las copias comprimidas antiguas para que nunca se sirvan datos viejos
+          rm -f gh-pages/exoclockData.json.br gh-pages/exoclockData.json.gz
+          cd gh-pages
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Sin cambios en gh-pages"
+            exit 0
+          fi
+          git commit -m "Publicar datos de ExoClock actualizados"
           git push
